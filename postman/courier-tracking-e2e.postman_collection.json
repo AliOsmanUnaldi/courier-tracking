@@ -1,0 +1,629 @@
+{
+  "info": {
+    "_postman_id": "f2a7b9c1-1d3e-4d8c-9a2d-2b7d8f1a0c11",
+    "name": "Courier Tracking - E2E (Idempotency 202 vs OK 200 + Validation + Reentry)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "E2E collection for courier-tracking. Behavior: POST /couriers/{courierId}/locations returns 200 OK when processed, 202 Accepted when idempotency duplicate. Includes validation, business errors, entrances + reentry window checks."
+  },
+  "item": [
+    {
+      "name": "00 - Setup (Auto-generate Times)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// --- Auto-generate times to satisfy idempotency (10-second bucket) and reentry window ---",
+              "// Idempotency key uses: courierId:(epochSecond bucket of 10 seconds).",
+              "// We generate:",
+              "// time1 = bucketStart",
+              "// time2 = bucketStart + 5  (same bucket -> duplicate candidate)",
+              "// time3 = bucketStart + 20 (different bucket)",
+              "// time4 = bucketStart + 70 (>= 1 minute after time1 -> reentry allowed)",
+              "",
+              "const nowEpoch = Math.floor(Date.now() / 1000);",
+              "const bucketStart = nowEpoch - (nowEpoch % 10);",
+              "",
+              "const time1 = new Date(bucketStart * 1000).toISOString();",
+              "const time2 = new Date((bucketStart + 5) * 1000).toISOString();",
+              "const time3 = new Date((bucketStart + 20) * 1000).toISOString();",
+              "const time4 = new Date((bucketStart + 70) * 1000).toISOString();",
+              "",
+              "pm.collectionVariables.set('time1', time1);",
+              "pm.collectionVariables.set('time2', time2);",
+              "pm.collectionVariables.set('time3', time3);",
+              "pm.collectionVariables.set('time4', time4);",
+              "",
+              "// Store coordinates (Ortakoy MMM Migros from stores.json in project)",
+              "pm.collectionVariables.set('storeLat', '41.055783');",
+              "pm.collectionVariables.set('storeLng', '29.0210292');",
+              "",
+              "// Far coordinates (no store nearby likely)",
+              "pm.collectionVariables.set('farLat', '40.0');",
+              "pm.collectionVariables.set('farLng', '29.0');",
+              "",
+              "// Couriers used in scenarios",
+              "pm.collectionVariables.set('courierIdA', '1');",
+              "pm.collectionVariables.set('courierIdC', '2');",
+              "pm.collectionVariables.set('courierIdD', '3');",
+              "",
+              "// Reset runtime vars for assertions",
+              "pm.collectionVariables.unset('distanceAfterA1');",
+              "pm.collectionVariables.unset('entrancesCountAfterC1');",
+              "pm.collectionVariables.unset('entrancesCountAfterC2');",
+              "",
+              "console.log('Generated times:', { time1, time2, time3, time4 });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Times are generated', function () {",
+              "  pm.expect(pm.collectionVariables.get('time1')).to.be.ok;",
+              "  pm.expect(pm.collectionVariables.get('time2')).to.be.ok;",
+              "  pm.expect(pm.collectionVariables.get('time3')).to.be.ok;",
+              "  pm.expect(pm.collectionVariables.get('time4')).to.be.ok;",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/",
+          "host": ["{{baseUrl}}"],
+          "path": [""]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "A1 - POST ingest (normal, processed) -> 200",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.collectionVariables.get('time1')) {",
+              "  const nowEpoch = Math.floor(Date.now() / 1000);",
+              "  const bucketStart = nowEpoch - (nowEpoch % 10);",
+              "  pm.collectionVariables.set('time1', new Date(bucketStart * 1000).toISOString());",
+              "  pm.collectionVariables.set('time2', new Date((bucketStart + 5) * 1000).toISOString());",
+              "  pm.collectionVariables.set('time3', new Date((bucketStart + 20) * 1000).toISOString());",
+              "  pm.collectionVariables.set('time4', new Date((bucketStart + 70) * 1000).toISOString());",
+              "}",
+              "",
+              "pm.variables.set('courierId', pm.collectionVariables.get('courierIdA'));",
+              "pm.variables.set('time', pm.collectionVariables.get('time1'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK (processed)', function () {",
+              "  pm.response.to.have.status(200);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"time\": \"{{time}}\",\n  \"lat\": {{storeLat}},\n  \"lng\": {{storeLng}}\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/locations",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "locations"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "A1-Verify - GET total-distance -> 200 (save distanceAfterA1)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "type": "text/javascript", "exec": ["pm.variables.set('courierId', pm.collectionVariables.get('courierIdA'));" ] }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', function () {",
+              "  pm.response.to.have.status(200);",
+              "});",
+              "const json = pm.response.json();",
+              "pm.test('Response has courierId and totalDistanceKm', function () {",
+              "  pm.expect(json).to.have.property('courierId');",
+              "  pm.expect(json).to.have.property('totalDistanceKm');",
+              "});",
+              "pm.collectionVariables.set('distanceAfterA1', String(json.totalDistanceKm));",
+              "console.log('distanceAfterA1=', json.totalDistanceKm);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/total-distance",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "total-distance"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "A2 - POST ingest (duplicate within same 10s bucket) -> 202",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "type": "text/javascript", "exec": ["pm.variables.set('courierId', pm.collectionVariables.get('courierIdA'));", "pm.variables.set('time', pm.collectionVariables.get('time2'));" ] }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 202 Accepted (duplicate / idempotent hit)', function () {",
+              "  pm.response.to.have.status(202);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"time\": \"{{time}}\",\n  \"lat\": 41.056,\n  \"lng\": 29.022\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/locations",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "locations"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "A2-Verify - GET total-distance (should NOT change if duplicate) -> 200",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "type": "text/javascript", "exec": ["pm.variables.set('courierId', pm.collectionVariables.get('courierIdA'));" ] }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.response.to.have.status(200);",
+              "const json = pm.response.json();",
+              "const before = Number(pm.collectionVariables.get('distanceAfterA1'));",
+              "const after = Number(json.totalDistanceKm);",
+              "pm.test('distanceAfterA2 equals distanceAfterA1 (duplicate not processed)', function () {",
+              "  pm.expect(after).to.eql(before);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/total-distance",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "total-distance"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "A3 - POST ingest (invalid: missing time) -> 400 VALIDATION_ERROR",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.response.to.have.status(400);",
+              "const json = pm.response.json();",
+              "pm.test('Validation error format', function () {",
+              "  pm.expect(json.code).to.eql('VALIDATION_ERROR');",
+              "  pm.expect(json).to.have.property('message');",
+              "  pm.expect(json.message).to.have.property('time');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"lat\": 41.0,\n  \"lng\": 29.0\n}" },
+        "url": {
+          "raw": "{{baseUrl}}/couriers/1/locations",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "1", "locations"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "A4 - POST ingest (invalid: lat/lng out of range) -> 400 VALIDATION_ERROR",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.response.to.have.status(400);",
+              "const json = pm.response.json();",
+              "pm.test('Validation error format (lat/lng)', function () {",
+              "  pm.expect(json.code).to.eql('VALIDATION_ERROR');",
+              "  pm.expect(json).to.have.property('message');",
+              "  pm.expect(json.message).to.have.property('lat');",
+              "  pm.expect(json.message).to.have.property('lng');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"time\": \"{{time1}}\",\n  \"lat\": 999,\n  \"lng\": 999\n}" },
+        "url": {
+          "raw": "{{baseUrl}}/couriers/1/locations",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "1", "locations"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "B1 - GET total-distance (existing courier) -> 200",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.response.to.have.status(200);",
+              "const json = pm.response.json();",
+              "pm.test('Has courierId and totalDistanceKm', function () {",
+              "  pm.expect(json).to.have.property('courierId');",
+              "  pm.expect(json).to.have.property('totalDistanceKm');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/couriers/1/total-distance",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "1", "total-distance"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "B2 - GET total-distance (missing courier) -> 400 BUSINESS_ERROR",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.response.to.have.status(400);",
+              "const json = pm.response.json();",
+              "pm.test('Business error format', function () {",
+              "  pm.expect(json.code).to.eql('BUSINESS_ERROR');",
+              "  pm.expect(json).to.have.property('message');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/couriers/999/total-distance",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "999", "total-distance"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "C1 - POST ingest at store (courier 2) -> 200 (should log entrance)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "type": "text/javascript", "exec": ["pm.variables.set('courierId', pm.collectionVariables.get('courierIdC'));", "pm.variables.set('time', pm.collectionVariables.get('time1'));" ] }
+        },
+        {
+          "listen": "test",
+          "script": { "type": "text/javascript", "exec": ["pm.test('Status is 200 OK (processed)', function () { pm.response.to.have.status(200); });" ] }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"time\": \"{{time}}\",\n  \"lat\": {{storeLat}},\n  \"lng\": {{storeLng}}\n}" },
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/locations",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "locations"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "C1-Verify - GET entrances (courier 2) -> 200 (save entrancesCountAfterC1)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "type": "text/javascript", "exec": ["pm.variables.set('courierId', pm.collectionVariables.get('courierIdC'));" ] }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.response.to.have.status(200);",
+              "const list = pm.response.json();",
+              "pm.test('Response is an array', function () { pm.expect(Array.isArray(list)).to.be.true; });",
+              "pm.test('At least one entrance exists', function () { pm.expect(list.length).to.be.above(0); });",
+              "pm.collectionVariables.set('entrancesCountAfterC1', String(list.length));",
+              "console.log('entrancesCountAfterC1=', list.length);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/entrances",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "entrances"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "C2 - POST ingest (same store within 1 minute, different idempotency bucket) -> 200 (no new log expected)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// time3 = bucketStart + 20s: different idempotency bucket, but within reentry window",
+              "pm.variables.set('courierId', pm.collectionVariables.get('courierIdC'));",
+              "pm.variables.set('time', pm.collectionVariables.get('time3'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK (processed; reentry may block new entrance log)', function () {",
+              "  pm.response.to.have.status(200);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"time\": \"{{time}}\",\n  \"lat\": {{storeLat}},\n  \"lng\": {{storeLng}}\n}" },
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/locations",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "locations"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "C2-Verify - GET entrances (should be unchanged vs C1) -> 200",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "type": "text/javascript", "exec": ["pm.variables.set('courierId', pm.collectionVariables.get('courierIdC'));" ] }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.response.to.have.status(200);",
+              "const list = pm.response.json();",
+              "const c1 = Number(pm.collectionVariables.get('entrancesCountAfterC1'));",
+              "const c2 = Number(list.length);",
+              "pm.collectionVariables.set('entrancesCountAfterC2', String(c2));",
+              "pm.test('Entrance count unchanged within reentry window', function () {",
+              "  pm.expect(c2).to.eql(c1);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/entrances",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "entrances"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "C3 - POST ingest (same store after >= 1 minute) -> 200 (new log expected)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// time4 = bucketStart + 70s: >= 1 minute after time1",
+              "pm.variables.set('courierId', pm.collectionVariables.get('courierIdC'));",
+              "pm.variables.set('time', pm.collectionVariables.get('time4'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": { "type": "text/javascript", "exec": ["pm.test('Status is 200 OK (processed)', function () { pm.response.to.have.status(200); });" ] }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"time\": \"{{time}}\",\n  \"lat\": {{storeLat}},\n  \"lng\": {{storeLng}}\n}" },
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/locations",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "locations"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "C3-Verify - GET entrances (should be +1 vs C2) -> 200",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "type": "text/javascript", "exec": ["pm.variables.set('courierId', pm.collectionVariables.get('courierIdC'));" ] }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.response.to.have.status(200);",
+              "const list = pm.response.json();",
+              "const prev = Number(pm.collectionVariables.get('entrancesCountAfterC2'));",
+              "const now = Number(list.length);",
+              "pm.test('Entrance count increased by 1 after reentry window', function () {",
+              "  pm.expect(now).to.eql(prev + 1);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/entrances",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "entrances"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "D1 - POST ingest far away (courier 3) -> 200",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "type": "text/javascript", "exec": ["pm.variables.set('courierId', pm.collectionVariables.get('courierIdD'));", "pm.variables.set('time', pm.collectionVariables.get('time1'));" ] }
+        },
+        {
+          "listen": "test",
+          "script": { "type": "text/javascript", "exec": ["pm.test('Status is 200 OK (processed)', function () { pm.response.to.have.status(200); });" ] }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"time\": \"{{time}}\",\n  \"lat\": {{farLat}},\n  \"lng\": {{farLng}}\n}" },
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/locations",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "locations"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "D1-Verify - GET entrances far away (courier 3) -> 200 (no error)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "type": "text/javascript", "exec": ["pm.variables.set('courierId', pm.collectionVariables.get('courierIdD'));" ] }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.response.to.have.status(200);",
+              "const list = pm.response.json();",
+              "pm.test('Response is an array', function () { pm.expect(Array.isArray(list)).to.be.true; });",
+              "pm.test('No strong assertion on emptiness, but should not error', function () { pm.expect(list.length).to.be.at.least(0); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/couriers/{{courierId}}/entrances",
+          "host": ["{{baseUrl}}"],
+          "path": ["couriers", "{{courierId}}", "entrances"]
+        }
+      },
+      "response": []
+    }
+  ],
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080", "type": "string" },
+    { "key": "time1", "value": "", "type": "string" },
+    { "key": "time2", "value": "", "type": "string" },
+    { "key": "time3", "value": "", "type": "string" },
+    { "key": "time4", "value": "", "type": "string" },
+    { "key": "storeLat", "value": "41.055783", "type": "string" },
+    { "key": "storeLng", "value": "29.0210292", "type": "string" },
+    { "key": "farLat", "value": "40.0", "type": "string" },
+    { "key": "farLng", "value": "29.0", "type": "string" },
+    { "key": "courierIdA", "value": "1", "type": "string" },
+    { "key": "courierIdC", "value": "2", "type": "string" },
+    { "key": "courierIdD", "value": "3", "type": "string" },
+    { "key": "distanceAfterA1", "value": "", "type": "string" },
+    { "key": "entrancesCountAfterC1", "value": "", "type": "string" },
+    { "key": "entrancesCountAfterC2", "value": "", "type": "string" }
+  ]
+}
